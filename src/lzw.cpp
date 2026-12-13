@@ -2,7 +2,6 @@
 #include "bitstream.hpp"
 #include "dictionary.hpp"
 
-#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -95,6 +94,10 @@ uint64_t readAndValidateHeader(std::ifstream& in) {
         throw std::runtime_error("Estrategia de dicionario cheio nao suportada no cabecalho.");
     }
 
+    if (header[6] != 0 || header[7] != 0) {
+        throw std::runtime_error("Arquivo comprimido invalido (bytes reservados diferentes de zero).");
+    }
+
     uint64_t original_size = 0;
     for (int i = 0; i < 8; ++i) {
         original_size = (original_size << 8) | static_cast<uint64_t>(header[8 + i]);
@@ -108,6 +111,74 @@ void validateInputFile(const std::string& path) {
         throw std::runtime_error("Arquivo de entrada inexistente ou invalido: " + path);
     }
 }
+
+// Recusa usar o mesmo arquivo como entrada e saida: abrir a saida com
+// truncamento destruiria a entrada antes da leitura.
+void rejectSameFile(const std::string& input_path, const std::string& output_path) {
+    std::error_code ec;
+    if (std::filesystem::equivalent(input_path, output_path, ec)) {
+        throw std::runtime_error("Arquivo de entrada e de saida nao podem ser o mesmo: " + output_path);
+    }
+}
+
+// Arquivo de saida que so passa a existir se a operacao terminar com sucesso.
+// Os dados vao para um temporario, renomeado em commit(); sem commit(), o
+// destrutor o apaga. Destinos especiais (/dev/null, pipes, links simbolicos)
+// sao abertos diretamente, pois nao podem ser substituidos por renomeacao.
+class OutputFile {
+public:
+    explicit OutputFile(const std::string& path) : path_(path), write_path_(path) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::file_type type = fs::symlink_status(path, ec).type();
+        if (type == fs::file_type::regular || type == fs::file_type::not_found) {
+            // Escolhe um nome livre para nao sobrescrever arquivos existentes
+            write_path_ = path + ".tmp";
+            for (int i = 1; fs::exists(write_path_, ec); ++i) {
+                write_path_ = path + ".tmp" + std::to_string(i);
+            }
+        }
+        stream_.open(write_path_, std::ios::binary | std::ios::trunc);
+        if (!stream_.is_open()) {
+            throw std::runtime_error("Nao foi possivel criar o arquivo de saida: " + path);
+        }
+    }
+
+    ~OutputFile() {
+        if (!committed_ && write_path_ != path_) {
+            stream_.close();
+            std::error_code ec;
+            std::filesystem::remove(write_path_, ec);
+        }
+    }
+
+    OutputFile(const OutputFile&) = delete;
+    OutputFile& operator=(const OutputFile&) = delete;
+
+    std::ofstream& stream() { return stream_; }
+
+    // Fecha o arquivo, confere a escrita e o move para o nome definitivo.
+    void commit() {
+        stream_.close();
+        if (!stream_) {
+            throw std::runtime_error("Erro de escrita no arquivo de saida: " + path_);
+        }
+        if (write_path_ != path_) {
+            std::error_code ec;
+            std::filesystem::rename(write_path_, path_, ec);
+            if (ec) {
+                throw std::runtime_error("Nao foi possivel criar o arquivo de saida: " + path_);
+            }
+        }
+        committed_ = true;
+    }
+
+private:
+    std::string path_;       // destino final pedido pelo usuario
+    std::string write_path_; // onde os dados sao gravados ate o commit()
+    std::ofstream stream_;
+    bool committed_ = false;
+};
 
 } // namespace
 
@@ -127,10 +198,9 @@ void compressFile(const std::string& input_path,
         throw std::runtime_error("Nao foi possivel obter o tamanho do arquivo: " + input_path);
     }
 
-    std::ofstream out(output_path, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
-        throw std::runtime_error("Nao foi possivel criar o arquivo de saida: " + output_path);
-    }
+    rejectSameFile(input_path, output_path);
+    OutputFile output(output_path);
+    std::ofstream& out = output.stream();
 
     writeHeader(out, file_size);
 
@@ -145,6 +215,11 @@ void compressFile(const std::string& input_path,
 
     // Caso de borda: arquivo vazio (n = 0)
     if (file_size == 0) {
+        // Arquivos especiais (ex.: /proc) informam tamanho 0 mas tem conteudo
+        if (in.peek() != std::ifstream::traits_type::eof()) {
+            throw std::runtime_error("Tamanho do arquivo de entrada nao confere com o conteudo: " + input_path);
+        }
+        output.commit();
         return;
     }
 
@@ -159,8 +234,9 @@ void compressFile(const std::string& input_path,
     std::size_t bytes_read = static_cast<std::size_t>(in.gcount());
 
     if (bytes_read == 0) {
-        return;
+        throw std::runtime_error("Falha ao ler o arquivo de entrada: " + input_path);
     }
+    uint64_t total_read = bytes_read;
 
     uint16_t w = read_buf[0]; // Codigo da palavra atual p
     std::string current_str;
@@ -222,10 +298,17 @@ void compressFile(const std::string& input_path,
         in.read(reinterpret_cast<char*>(read_buf.data()),
                 static_cast<std::streamsize>(read_buf.size()));
         bytes_read = static_cast<std::size_t>(in.gcount());
+        total_read += bytes_read;
         idx = 0;
         if (bytes_read == 0) {
             break;
         }
+    }
+
+    // O cabecalho ja registra file_size: erro de leitura ou entrada alterada
+    // durante a compressao produziria um arquivo que nao pode ser restaurado.
+    if (in.bad() || total_read != file_size) {
+        throw std::runtime_error("Falha ao ler o arquivo de entrada por completo: " + input_path);
     }
 
     // Emite o codigo final restante
@@ -235,10 +318,11 @@ void compressFile(const std::string& input_path,
         std::cout << std::left
                   << std::setw(8) << step << " | "
                   << std::setw(18) << formatBytesString(current_str) << " | "
-                  << std::setw(7) << w << " | \n";
+                  << std::setw(7) << w << " | -\n";
     }
 
     writer.flush();
+    output.commit();
 }
 
 void decompressFile(const std::string& input_path,
@@ -253,10 +337,9 @@ void decompressFile(const std::string& input_path,
 
     uint64_t original_size = readAndValidateHeader(in);
 
-    std::ofstream out(output_path, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
-        throw std::runtime_error("Nao foi possivel criar o arquivo de saida: " + output_path);
-    }
+    rejectSameFile(input_path, output_path);
+    OutputFile output(output_path);
+    std::ofstream& out = output.stream();
 
     if (debug) {
         std::cout << std::left
@@ -271,9 +354,10 @@ void decompressFile(const std::string& input_path,
     if (original_size == 0) {
         uint16_t extra_code = 0;
         BitReader check_reader(in);
-        if (check_reader.readCode(extra_code)) {
+        if (check_reader.readCode(extra_code) || check_reader.hasExtraBytes()) {
             throw std::runtime_error("Arquivo comprimido inconsistente: dados extras para tamanho original 0.");
         }
+        output.commit();
         return;
     }
 
@@ -312,6 +396,13 @@ void decompressFile(const std::string& input_path,
         ++step;
         uint8_t x_first = 0;
         bool is_kwkwk = false;
+
+        // Com o dicionario cheio, o codificador ja reiniciou: o proximo codigo
+        // so pode ser uma raiz. Outro valor deixaria p apontando para um no
+        // descartado pelo reset.
+        if (k == MAX_DICT_SIZE && c_i >= ALPHABET_SIZE) {
+            throw std::runtime_error("Arquivo comprimido corrompido: codigo invalido apos reset do dicionario.");
+        }
 
         if (c_i < k) {
             x_first = dict.firstByte(c_i);
@@ -373,6 +464,10 @@ void decompressFile(const std::string& input_path,
         }
     }
 
+    if (reader.hasExtraBytes()) {
+        throw std::runtime_error("Arquivo comprimido corrompido: dados extras apos o ultimo codigo.");
+    }
+
     if (!out_buffer.empty()) {
         out.write(reinterpret_cast<const char*>(out_buffer.data()),
                   static_cast<std::streamsize>(out_buffer.size()));
@@ -384,4 +479,5 @@ void decompressFile(const std::string& input_path,
     if (total_written != original_size) {
         throw std::runtime_error("Arquivo comprimido corrompido: tamanho restaurado diverge do cabecalho.");
     }
+    output.commit();
 }

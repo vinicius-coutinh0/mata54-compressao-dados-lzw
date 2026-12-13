@@ -1,6 +1,7 @@
 #ifndef BITSTREAM_HPP
 #define BITSTREAM_HPP
 
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <vector>
@@ -33,6 +34,10 @@ public:
     // Le o proximo codigo de 12 bits. Retorna false ao atingir EOF
     // (descartando eventuais bits de preenchimento < 12 bits no ultimo byte).
     bool readCode(uint16_t& code);
+
+    // Valido apos readCode() retornar false: o preenchimento legitimo tem no
+    // maximo 4 bits, entao 8 ou mais bits sobrando indicam bytes a mais.
+    bool hasExtraBytes() const { return bit_count_ >= 8; }
 
 private:
     std::ifstream& in_;
