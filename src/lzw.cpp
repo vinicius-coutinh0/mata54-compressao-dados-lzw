@@ -134,7 +134,7 @@ public:
         if (type == fs::file_type::regular || type == fs::file_type::not_found) {
             // Escolhe um nome livre para nao sobrescrever arquivos existentes
             write_path_ = path + ".tmp";
-            for (int i = 1; fs::exists(write_path_, ec); ++i) {
+            for (int i = 1; fs::exists(fs::symlink_status(write_path_, ec)); ++i) {
                 write_path_ = path + ".tmp" + std::to_string(i);
             }
         }
@@ -216,7 +216,7 @@ void compressFile(const std::string& input_path,
     // Caso de borda: arquivo vazio (n = 0)
     if (file_size == 0) {
         // Arquivos especiais (ex.: /proc) informam tamanho 0 mas tem conteudo
-        if (in.peek() != std::ifstream::traits_type::eof()) {
+        if (in.peek() != std::ifstream::traits_type::eof() || in.bad()) {
             throw std::runtime_error("Tamanho do arquivo de entrada nao confere com o conteudo: " + input_path);
         }
         output.commit();
