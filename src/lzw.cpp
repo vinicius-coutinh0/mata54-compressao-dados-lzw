@@ -465,7 +465,7 @@ void decompressFile(const std::string& input_path,
     }
 
     if (reader.hasExtraBytes()) {
-        throw std::runtime_error("Arquivo comprimido corrompido: dados extras apos o ultimo codigo.");
+        throw std::runtime_error("Arquivo comprimido corrompido: bytes sobrando no fim (dados extras ou arquivo truncado).");
     }
 
     if (!out_buffer.empty()) {

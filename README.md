@@ -119,6 +119,8 @@ Todos os arquivos foram validados comprimindo a entrada, descomprimindo o result
 | Borda: Byte único repetido | `repetido_1mb.bin` | 1.048.576 B | 2.188 B | 0,002 | 23,19 ms |
 | Grande (múltiplos resets) | `corpus_15mb.bin` | 15.728.640 B | 10.205.307 B | 0,649 | 589,59 ms |
 
+O arquivo `codigo_fonte.cpp` é a concatenação, nesta ordem, dos fontes da versão inicial do projeto (commit `e3422ac`): `bitstream.hpp`, `bitstream.cpp`, `dictionary.hpp`, `dictionary.cpp`, `lzw.hpp`, `lzw.cpp` e `main.cpp`. Os fontes atuais são maiores e dão outra taxa.
+
 ### Análise dos Resultados
 * **Arquivos com redundância (código-fonte, imagem BMP, byte repetido):** Apresentam forte redução de tamanho (taxas entre `0,002` e `0,462`), pois sequências repetitivas são rapidamente incorporadas ao dicionário e substituídas por códigos únicos de 12 bits.
 * **Arquivos já comprimidos (ZIP/JPG/PDF):** Possuem alta entropia e distribuição estatística quase uniforme de bytes; como raramente ocorrem cadeias repetidas, o codificador emite majoritariamente códigos de 12 bits (1,5 byte) para símbolos isolados de 1 byte, resultando na expansão esperada de `1,459` (dentro do limite previsto de até ~`1,5x`).
