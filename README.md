@@ -111,17 +111,51 @@ Todos os arquivos foram validados comprimindo a entrada, descomprimindo o result
 
 | Categoria de Teste | Arquivo | Tamanho Original | Tamanho Comprimido | Taxa (Comp/Orig) | Tempo Total (Comp + Desc) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| Texto / Código-fonte | `codigo_fonte.cpp` | 25.283 B | 11.682 B | 0,462 | 7,87 ms |
-| Imagem sem compressão | `imagem.bmp` | 786.486 B | 158.509 B | 0,202 | 24,82 ms |
-| Arquivo já comprimido | `arquivo_comprimido.zip` | 262.340 B | 382.768 B | 1,459 | 23,16 ms |
-| Borda: Arquivo vazio | `vazio.bin` | 0 B | 16 B | — (cabeçalho) | 6,55 ms |
-| Borda: Arquivo de 1 byte | `um_byte.bin` | 1 B | 18 B | 18,000 | 6,87 ms |
-| Borda: Byte único repetido | `repetido_1mb.bin` | 1.048.576 B | 2.188 B | 0,002 | 23,19 ms |
-| Grande (múltiplos resets) | `corpus_15mb.bin` | 15.728.640 B | 10.205.307 B | 0,649 | 589,59 ms |
+| Texto / Código-fonte | `codigo_fonte.cpp` | 29.584 B | 14.298 B | 0,483 | 3,28 ms |
+| Imagem sem compressão | `imagem.bmp` | 786.486 B | 551.281 B | 0,701 | 15,88 ms |
+| Arquivo já comprimido | `especificacao.pdf` | 72.218 B | 101.763 B | 1,409 | 4,89 ms |
+| Borda: Arquivo vazio | `vazio.bin` | 0 B | 16 B | — (cabeçalho) | 2,08 ms |
+| Borda: Arquivo de 1 byte | `um_byte.bin` | 1 B | 18 B | 18,000 | 2,25 ms |
+| Borda: Byte único repetido | `repetido_1mb.bin` | 1.048.576 B | 2.188 B | 0,002 | 13,03 ms |
+| Grande (múltiplos resets) | `corpus_15mb.bin` | 15.728.640 B | 10.551.667 B | 0,671 | 258,74 ms |
 
-O arquivo `codigo_fonte.cpp` é a concatenação, nesta ordem, dos fontes da versão inicial do projeto (commit `e3422ac`): `bitstream.hpp`, `bitstream.cpp`, `dictionary.hpp`, `dictionary.cpp`, `lzw.hpp`, `lzw.cpp` e `main.cpp`. Os fontes atuais são maiores e dão outra taxa.
+Medições em Ubuntu 24.04 (WSL 2), `g++` 13.3, processador AMD Ryzen 7 5700X. Cada tempo é a mediana de 7 execuções de compressão seguida de descompressão.
+
+### Como recriar os arquivos da tabela
+
+Na raiz do projeto, em `bash` com Python 3.12. Antes, copie o PDF do enunciado (72.218 B) para `arquivos_tabela/especificacao.pdf`.
+
+```bash
+mkdir -p arquivos_tabela && cd arquivos_tabela
+cat ../src/{bitstream.hpp,bitstream.cpp,dictionary.hpp,dictionary.cpp,lzw.hpp,lzw.cpp,main.cpp} > codigo_fonte.cpp
+: > vazio.bin
+printf X > um_byte.bin
+head -c 1048576 /dev/zero | tr '\0' A > repetido_1mb.bin
+python3 - <<'FIM'
+import random, struct
+
+# imagem.bmp: imagem sintética 512x512, 24 bits (gradientes e xadrez)
+pixels = bytearray()
+for y in range(512):
+    for x in range(512):
+        pixels += bytes((x // 2, y // 2, 255 * ((x // 64 + y // 64) % 2)))
+header = b"BM" + struct.pack("<IHHIIiiHHIIiiII", 54 + len(pixels), 0, 0, 54,
+                             40, 512, 512, 1, 24, 0, len(pixels), 2835, 2835, 0, 0)
+open("imagem.bmp", "wb").write(header + pixels)
+
+# corpus_15mb.bin: 5 MB de frase repetida, 5 MB de pseudo-palavras e 5 MB de ruído
+random.seed(54)
+n = 5 * 1048576
+frase = b"MATA54 compressao LZW. "
+words = ["".join(random.choice("abcdefghij") for _ in range(random.randint(2, 8)))
+         for _ in range(2000)]
+texto = " ".join(random.choice(words) for _ in range(1200000)).encode()[:n]
+open("corpus_15mb.bin", "wb").write((frase * (n // len(frase) + 1))[:n] + texto + random.randbytes(n))
+FIM
+cd ..
+```
 
 ### Análise dos Resultados
-* **Arquivos com redundância (código-fonte, imagem BMP, byte repetido):** Apresentam forte redução de tamanho (taxas entre `0,002` e `0,462`), pois sequências repetitivas são rapidamente incorporadas ao dicionário e substituídas por códigos únicos de 12 bits.
-* **Arquivos já comprimidos (ZIP/JPG/PDF):** Possuem alta entropia e distribuição estatística quase uniforme de bytes; como raramente ocorrem cadeias repetidas, o codificador emite majoritariamente códigos de 12 bits (1,5 byte) para símbolos isolados de 1 byte, resultando na expansão esperada de `1,459` (dentro do limite previsto de até ~`1,5x`).
-* **Desempenho:** Mesmo no arquivo de 15 MB com múltiplas reinicializações completas do dicionário, o ciclo completo de compressão e descompressão levou apenas `0,59 s` (bem abaixo do limite de 60 segundos por operação).
+* **Arquivos com redundância (código-fonte, imagem BMP, byte repetido):** todos diminuem. O byte repetido é o caso ideal (`0,002`), pois cada nova entrada do dicionário é um símbolo mais longa que a anterior. O código-fonte reduz para menos da metade (`0,483`). A imagem BMP reduz menos (`0,701`): os gradientes mudam de valor a cada poucos pixels e os três canais se intercalam, o que gera muitas sequências diferentes e enche o dicionário rapidamente.
+* **Arquivos já comprimidos (PDF/ZIP/JPG):** têm alta entropia e raramente repetem cadeias, então quase cada código de 12 bits representa pouco mais de 1 byte. O PDF expande para `1,409`, dentro do limite previsto de até ~`1,5x`.
+* **Desempenho:** no arquivo de 15 MB, com cerca de 1.800 reinicializações do dicionário, nenhuma operação passou de `0,2 s`, muito abaixo do limite de 60 segundos.
