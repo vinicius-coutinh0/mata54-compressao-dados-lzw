@@ -1,5 +1,6 @@
 #include "dictionary.hpp"
 #include <algorithm>
+#include <cstddef>
 
 // ============================================================================
 // Implementacao de EncoderDictionary

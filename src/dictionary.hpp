@@ -27,7 +27,7 @@ public:
 
 private:
     // Capacidade potencia de 2 (8192) para no maximo 3840 entradas dinamicas:
-    // fator de carga maximo = 3840 / 8192 = 0.468 (< 0.5), garantindo sondagem curta.
+    // fator de carga maximo = 3840 / 8192 = 0.469 (< 0.5), garantindo sondagem curta.
     static constexpr uint32_t TABLE_CAPACITY = 8192;
     static constexpr uint32_t TABLE_MASK = TABLE_CAPACITY - 1;
     static constexpr uint32_t EMPTY_KEY = 0xFFFFFFFFU;
